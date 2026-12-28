@@ -1,0 +1,506 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Barisan Fajar — Game Strategi Turn-Based</title>
+<style>
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:#1b2a4a;color:#fff;min-height:100vh}
+  header{background:linear-gradient(180deg,#2b4a8f,#1b2a4a);padding:10px 12px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+  header h1{font-size:18px;margin:0;letter-spacing:.5px}
+  #hud{font-size:13px;background:rgba(0,0,0,.35);padding:6px 10px;border-radius:8px}
+  main{max-width:760px;margin:0 auto;padding:10px}
+  #boardWrap{background:#0e1830;border:3px solid #f2c14e;border-radius:12px;padding:6px;box-shadow:0 6px 24px rgba(0,0,0,.5)}
+  canvas{width:100%;height:auto;display:block;border-radius:8px;touch-action:manipulation;image-rendering:pixelated}
+  .row{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+  button{background:#f2c14e;color:#231a00;border:0;border-radius:10px;padding:12px 16px;font-size:15px;font-weight:700;cursor:pointer;flex:1;min-width:110px}
+  button:active{transform:scale(.98)}
+  button.alt{background:#3d63b8;color:#fff}
+  button.danger{background:#c0392b;color:#fff}
+  button:disabled{opacity:.45}
+  .card{background:#24365e;border:2px solid #3d63b8;border-radius:12px;padding:14px;margin-top:12px}
+  .card h2{margin:0 0 8px;font-size:17px}
+  select{width:100%;padding:12px;border-radius:10px;font-size:15px;margin:6px 0 10px;border:2px solid #3d63b8;background:#fff;color:#111}
+  #info{min-height:44px;font-size:14px;line-height:1.45}
+  #log{font-size:13px;line-height:1.5;max-height:120px;overflow:auto;background:rgba(0,0,0,.3);border-radius:8px;padding:8px 10px;margin-top:10px;white-space:pre-line}
+  .hidden{display:none!important}
+  #modal{position:fixed;inset:0;background:rgba(0,0,0,.65);display:flex;align-items:center;justify-content:center;padding:18px;z-index:9}
+  #modal .box{background:#24365e;border:3px solid #f2c14e;border-radius:16px;padding:22px;max-width:420px;width:100%;text-align:center}
+  #modal h2{margin-top:0}
+  .small{font-size:12px;opacity:.85;line-height:1.5}
+</style>
+</head>
+<body>
+<header>
+  <h1>⚔️ Barisan Fajar</h1>
+  <div id="hud">Pilih misi untuk mulai</div>
+</header>
+<main>
+  <section id="menu" class="card">
+    <h2>Pilih Misi</h2>
+    <label>Misi kampanye / skirmish
+      <select id="missionSel"></select>
+    </label>
+    <label>Tingkat kesulitan (kekuatan AI naik 150% bertumpuk tiap tingkat)
+      <select id="diffSel"></select>
+    </label>
+    <div id="diffInfo" class="small"></div>
+    <div class="row">
+      <button id="startBtn">▶ Mulai Bermain</button>
+      <button id="continueBtn" class="alt hidden">Lanjutkan Simpanan</button>
+    </div>
+    <p class="small">Offline penuh: tanpa internet, progres tersimpan di perangkat ini.
+    Rebut markas musuh atau habiskan semua unit musuh untuk menang. Kota &amp; pabrik memberi dana tiap giliran.</p>
+  </section>
+
+  <section id="game" class="hidden">
+    <div id="boardWrap"><canvas id="cv" width="672" height="480"></canvas></div>
+    <div class="card" style="margin-top:10px">
+      <div id="info">Ketuk unit biru untuk memilihnya.</div>
+      <div class="row" id="actions"></div>
+      <div class="row">
+        <button id="endBtn" class="danger">Akhiri Giliran ⏭</button>
+        <button id="menuBtn" class="alt">Menu</button>
+      </div>
+      <div id="log"></div>
+    </div>
+  </section>
+</main>
+<div id="modal" class="hidden"><div class="box">
+  <h2 id="modalTitle"></h2><p id="modalText"></p>
+  <div class="row"><button id="modalBtn">Oke</button></div>
+</div></div>
+
+<script>
+"use strict";
+/* ============ DATA ============ */
+const DIFFICULTIES=[
+ {id:"mudah",name:"Mudah",mult:1},
+ {id:"normal",name:"Normal",mult:2.5},
+ {id:"sulit",name:"Sulit",mult:6.25},
+ {id:"sangat-sulit",name:"Sangat Sulit",mult:15.6},
+ {id:"legendaris",name:"Legendaris",mult:39}
+];
+const TERRAIN={
+ ".":{name:"Dataran",def:1,cost:{foot:1,tread:1,wheel:1,air:1}},
+ "R":{name:"Jalan",def:0,cost:{foot:1,tread:1,wheel:1,air:1}},
+ "F":{name:"Hutan",def:2,cost:{foot:1,tread:2,wheel:3,air:1}},
+ "M":{name:"Gunung",def:4,cost:{foot:2,tread:99,wheel:99,air:1}},
+ "W":{name:"Laut",def:0,cost:{foot:99,tread:99,wheel:99,air:1}},
+ "C":{name:"Kota",def:3,cost:{foot:1,tread:1,wheel:1,air:1},prop:"city"},
+ "P":{name:"Pabrik",def:3,cost:{foot:1,tread:1,wheel:1,air:1},prop:"factory"},
+ "H":{name:"Markas",def:4,cost:{foot:1,tread:1,wheel:1,air:1},prop:"hq"}
+};
+/* damage[penyerang][kelas target] persen dasar */
+const UNITS={
+ infantry:{name:"Infanteri",icon:"🚶",cost:1000,move:3,moveType:"foot",range:[1,1],cls:"inf",capture:true, dmg:{inf:55,veh:5,air:0}},
+ mech:{name:"Mech",icon:"🦿",cost:3000,move:2,moveType:"foot",range:[1,1],cls:"inf",capture:true, dmg:{inf:65,veh:55,air:0}},
+ recon:{name:"Recon",icon:"🚙",cost:4000,move:8,moveType:"wheel",range:[1,1],cls:"veh", dmg:{inf:70,veh:35,air:0}},
+ tank:{name:"Tank",icon:"🛡️",cost:7000,move:6,moveType:"tread",range:[1,1],cls:"veh", dmg:{inf:75,veh:55,air:0}},
+ heavy:{name:"Tank Berat",icon:"🏰",cost:16000,move:5,moveType:"tread",range:[1,1],cls:"veh", dmg:{inf:105,veh:85,air:0}},
+ artillery:{name:"Artileri",icon:"💣",cost:6000,move:5,moveType:"tread",range:[2,3],cls:"veh",indirect:true, dmg:{inf:90,veh:70,air:0}},
+ antiair:{name:"Anti-Air",icon:"🎯",cost:8000,move:6,moveType:"tread",range:[1,1],cls:"veh", dmg:{inf:105,veh:25,air:120}},
+ heli:{name:"Helikopter",icon:"🚁",cost:9000,move:6,moveType:"air",range:[1,1],cls:"air", dmg:{inf:75,veh:55,air:65}},
+ plane:{name:"Pesawat Tempur",icon:"✈️",cost:20000,move:9,moveType:"air",range:[1,1],cls:"air", dmg:{inf:0,veh:0,air:100}}
+};
+const INCOME_PER_PROP=1000;
+/* Peta: baris string sama panjang. H=markas, P=pabrik, C=kota (kepemilikan awal di props) */
+const MISSIONS=[
+ {name:"Misi 1 — Fajar Pertama",funds:[5000,3000],tutorial:"Ketuk unit biru, ketuk tile hijau untuk jalan, lalu pilih Serang/Tunggu. Infanteri bisa merebut kota. Akhiri giliran bila selesai.",
+  map:["..............",".H..C....C..H.",".P..F....F..P.","....F.RR.F....","..C...RR...C..","....F.RR.F....",".C....RR....C.",".............."],
+  props:{"1,1":1,"1,2":1,"12,1":2,"12,2":2},
+  units:[[1,"infantry",2,1],[1,"tank",2,2],[1,"infantry",1,3],[2,"infantry",11,1],[2,"tank",11,2]]},
+ {name:"Misi 2 — Sungai Bara",funds:[8000,6000],
+  map:[".......W......",".H..C..W..C.H.",".P..F..W..F.P.","....F..W..F...","..C.RRRWRR.C..","....F..W..F...",".C..F..W..F.C.",".......W......"],
+  props:{"1,1":1,"1,2":1,"12,1":2,"12,2":2},
+  units:[[1,"infantry",2,1],[1,"mech",2,2],[1,"tank",3,2],[1,"artillery",2,3],[2,"infantry",11,1],[2,"mech",11,2],[2,"tank",10,2],[2,"artillery",11,3]]},
+ {name:"Misi 3 — Bukit Kabut",funds:[10000,9000],
+  map:["....M....M....",".H..M.CC.M..H.",".P..F.MM.F..P.","..C.F....F.C..","....F.RR.F....","..C.F.RR.F.C..",".C..M....M..C.","....M....M...."],
+  props:{"1,1":1,"1,2":1,"12,1":2,"12,2":2},
+  units:[[1,"infantry",2,1],[1,"mech",3,1],[1,"recon",2,2],[1,"tank",3,2],[1,"antiair",2,3],[2,"infantry",11,1],[2,"mech",10,1],[2,"recon",11,2],[2,"tank",10,2],[2,"heli",11,3]]},
+ {name:"Misi 4 — Langit Merah",funds:[15000,14000],
+  map:["..............",".H.C..FF..C.H.",".P...F..F...P.","..C..F..F..C..","....C.RR.C....","..C..F..F..C..",".C...F..F...C.",".............."],
+  props:{"1,1":1,"1,2":1,"3,1":1,"12,1":2,"12,2":2,"10,1":2},
+  units:[[1,"infantry",2,1],[1,"tank",2,2],[1,"antiair",3,2],[1,"heli",2,3],[1,"artillery",1,3],[2,"infantry",11,1],[2,"tank",11,2],[2,"antiair",10,2],[2,"heli",11,3],[2,"artillery",12,3]]},
+ {name:"Misi 5 — Takhta Senja",funds:[20000,20000],
+  map:["..M...WW...M..",".H.C..WW..C.H.",".P.F..WW..F.P.","..C.F.WW.F.C..","....F.RR.F....","..C.F.RR.F.C..",".C..M....M..C.",".............."],
+  props:{"1,1":1,"1,2":1,"3,1":1,"12,1":2,"12,2":2,"10,1":2},
+  units:[[1,"infantry",2,1],[1,"mech",3,2],[1,"heavy",2,2],[1,"tank",3,3],[1,"plane",2,3],[1,"antiair",1,3],[2,"infantry",11,1],[2,"mech",10,2],[2,"heavy",11,2],[2,"tank",10,3],[2,"plane",11,3],[2,"antiair",12,3]]},
+ {name:"Skirmish — Padang Bebas",funds:[12000,12000],skirmish:true,
+  map:["..............",".H.C..MM..C.H.",".P...F..F...P.","..C.F....F.C..","....C.RR.C....","..C.F....F.C..",".C...F..F...C.",".............."],
+  props:{"1,1":1,"1,2":1,"12,1":2,"12,2":2},
+  units:[[1,"infantry",2,1],[1,"tank",2,2],[1,"recon",3,2],[2,"infantry",11,1],[2,"tank",11,2],[2,"recon",10,2]]}
+];
+/* ============ LOGIKA INTI (bisa diuji headless) ============ */
+let _uid=1;
+const key=(x,y)=>x+","+y;
+const dist=(a,b)=>Math.abs(a.x-b.x)+Math.abs(a.y-b.y);
+function diffOf(state){return DIFFICULTIES[state.difficulty]||DIFFICULTIES[0];}
+function aiMult(state){return diffOf(state).mult;}
+function createGame(missionIdx,difficultyIdx){
+  const m=MISSIONS[missionIdx], d=DIFFICULTIES[difficultyIdx]||DIFFICULTIES[0];
+  const state={mission:missionIdx,difficulty:difficultyIdx,day:1,turn:1,
+    funds:{1:m.funds[0],2:Math.round(m.funds[1]*d.mult)},
+    map:m.map.slice(),w:m.map[0].length,h:m.map.length,
+    props:{},units:[],winner:0,log:[],score:0};
+  for(let y=0;y<state.h;y++)for(let x=0;x<state.w;x++){
+    const t=TERRAIN[state.map[y][x]];
+    if(t&&t.prop)state.props[key(x,y)]={x,y,type:t.prop,owner:0,progress:0};
+  }
+  for(const k in (m.props||{}))if(state.props[k])state.props[k].owner=m.props[k];
+  m.units.forEach(u=>addUnit(state,u[0],u[1],u[2],u[3]));
+  /* unit awal AI ikut pengali kesulitan: unit bonus di tile bebas dekat markas/pabrik AI */
+  let bonus=Math.min(18,Math.round((d.mult-1)*2));
+  const cycle=["infantry","tank","mech","recon","antiair","artillery","heli","heavy"];
+  const anchors=Object.values(state.props).filter(p=>p.owner===2);
+  let ci=0,guard=0;
+  while(bonus>0&&guard++<400){
+    const a=anchors[guard%anchors.length];
+    const x=a.x+((guard*7)%5)-2, y=a.y+((guard*3)%5)-2;
+    if(inBounds(state,x,y)&&!unitAt(state,x,y)&&terrainCost(state,x,y,"tread")<99){
+      addUnit(state,2,cycle[ci++%cycle.length],x,y);bonus--;
+    }
+  }
+  state.log.push(m.name+" — kesulitan "+d.name+" (AI x"+String(d.mult).replace(".",",")+").");
+  return state;
+}
+function addUnit(state,side,type,x,y){
+  const u={id:_uid++,side,type,x,y,hp:10,moved:false,acted:false};
+  state.units.push(u);return u;
+}
+function inBounds(s,x,y){return x>=0&&y>=0&&x<s.w&&y<s.h;}
+function terrainAt(s,x,y){return TERRAIN[s.map[y][x]]||TERRAIN["."];}
+function terrainCost(s,x,y,moveType){const t=terrainAt(s,x,y);return t.cost[moveType]??99;}
+function unitAt(s,x,y){return s.units.find(u=>u.x===x&&u.y===y)||null;}
+function reachable(s,unit){
+  const spec=UNITS[unit.type],best={},q=[{x:unit.x,y:unit.y,c:0}];
+  best[key(unit.x,unit.y)]=0;
+  while(q.length){
+    q.sort((a,b)=>a.c-b.c);const cur=q.shift();
+    for(const[dx,dy]of[[1,0],[-1,0],[0,1],[0,-1]]){
+      const x=cur.x+dx,y=cur.y+dy;if(!inBounds(s,x,y))continue;
+      const occ=unitAt(s,x,y);if(occ&&occ.side!==unit.side)continue;
+      const c=cur.c+terrainCost(s,x,y,spec.moveType);
+      if(c>spec.move||c>=99)continue;
+      if(best[key(x,y)]===undefined||c<best[key(x,y)]){best[key(x,y)]=c;q.push({x,y,c});}
+    }
+  }
+  return Object.keys(best).filter(k=>{const[x,y]=k.split(",").map(Number);
+    const occ=unitAt(s,x,y);return !occ||occ.id===unit.id;})
+    .map(k=>{const[x,y]=k.split(",").map(Number);return{x,y,cost:best[k]};});
+}
+function moveUnit(s,unit,x,y){
+  if(unit.acted||unit.moved)return false;
+  if(!reachable(s,unit).some(t=>t.x===x&&t.y===y))return false;
+  unit.x=x;unit.y=y;unit.moved=true;return true;
+}
+function targetsFrom(s,unit,x,y){
+  const spec=UNITS[unit.type];
+  return s.units.filter(u=>u.side!==unit.side&&UNITS[unit.type]&&spec.dmg[UNITS[u.type].cls]>0
+    &&Math.abs(u.x-x)+Math.abs(u.y-y)>=spec.range[0]
+    &&Math.abs(u.x-x)+Math.abs(u.y-y)<=spec.range[1]);
+}
+function damageAmount(s,attacker,defender){
+  const spec=UNITS[attacker.type];
+  let base=spec.dmg[UNITS[defender.type].cls]||0;
+  if(attacker.side===2)base*=aiMult(s); /* kerusakan AI ikut pengali kesulitan */
+  const defStars=UNITS[defender.type].moveType==="air"?0:terrainAt(s,defender.x,defender.y).def;
+  const pct=base*(attacker.hp/10)*(1-defStars*0.1*(defender.hp/10));
+  return Math.max(0,Math.round(pct/10));
+}
+function attack(s,attacker,defender){
+  if(attacker.acted)return null;
+  const d=dist(attacker,defender),spec=UNITS[attacker.type];
+  if(d<spec.range[0]||d>spec.range[1]||!(spec.dmg[UNITS[defender.type].cls]>0))return null;
+  const dealt=damageAmount(s,attacker,defender);
+  defender.hp-=dealt;attacker.acted=true;attacker.moved=true;
+  let counter=0;
+  if(defender.hp>0&&!spec.indirect){
+    const ds=UNITS[defender.type];
+    if(d>=ds.range[0]&&d<=ds.range[1]&&ds.dmg[UNITS[attacker.type].cls]>0){
+      counter=damageAmount(s,defender,attacker);attacker.hp-=counter;
+    }
+  }
+  s.units=s.units.filter(u=>u.hp>0);
+  s.log.push(UNITS[attacker.type].name+" menyerang "+UNITS[defender.type].name+": -"+dealt+" HP"+
+    (counter?", serangan balik -"+counter+" HP":"")+".");
+  checkWin(s);
+  return{dealt,counter};
+}
+function capture(s,unit){
+  const p=s.props[key(unit.x,unit.y)];
+  if(!p||!UNITS[unit.type].capture||p.owner===unit.side||unit.acted)return false;
+  p.progress+=unit.hp;unit.acted=true;unit.moved=true;
+  if(p.progress>=20){
+    p.owner=unit.side;p.progress=0;
+    s.log.push((unit.side===1?"Kamu":"AI")+" merebut "+TERRAIN[s.map[p.y][p.x]].name+" di ("+p.x+","+p.y+")!");
+    if(p.type==="hq"){s.winner=unit.side;s.log.push("Markas direbut!");}
+  }else s.log.push("Rebut "+TERRAIN[s.map[p.y][p.x]].name+": "+p.progress+"/20.");
+  checkWin(s);return true;
+}
+function incomeOf(s,side){
+  const n=Object.values(s.props).filter(p=>p.owner===side).length;
+  return Math.round(n*INCOME_PER_PROP*(side===2?aiMult(s):1));
+}
+function buildUnit(s,side,type,x,y){
+  const p=s.props[key(x,y)],spec=UNITS[type];
+  if(!p||p.type!=="factory"||p.owner!==side||unitAt(s,x,y))return null;
+  if(s.funds[side]<spec.cost)return null;
+  s.funds[side]-=spec.cost;
+  const u=addUnit(s,side,type,x,y);u.moved=true;u.acted=true;
+  s.log.push((side===1?"Kamu":"AI")+" membangun "+spec.name+" ("+spec.cost+" dana).");
+  return u;
+}
+function checkWin(s){
+  if(!s.winner){
+    const a=s.units.some(u=>u.side===1),b=s.units.some(u=>u.side===2);
+    if(!b&&a)s.winner=1;else if(!a&&b)s.winner=2;
+  }
+  if(s.winner&&!s.score)s.score=Math.round((s.winner===1?1000:0)*aiMult(s)+Math.max(0,300-s.day*10));
+  return s.winner;
+}
+function resetSide(s,side){s.units.filter(u=>u.side===side).forEach(u=>{u.moved=false;u.acted=false;});}
+function aiTakeTurn(s){
+  if(s.winner)return;
+  s.turn=2;s.funds[2]+=incomeOf(s,2);resetSide(s,2);
+  const mine=s.units.filter(u=>u.side===2).slice();
+  for(const u of mine){
+    if(s.winner)break;
+    if(!s.units.includes(u))continue;
+    const p=s.props[key(u.x,u.y)];
+    if(p&&UNITS[u.type].capture&&p.owner!==2){capture(s,u);continue;}
+    let tg=targetsFrom(s,u,u.x,u.y);
+    if(tg.length&&!(UNITS[u.type].indirect&&u.moved)){attack(s,u,tg.sort((a,b)=>a.hp-b.hp)[0]);continue;}
+    if(UNITS[u.type].indirect){u.acted=true;continue;}
+    /* pilih tile terjangkau paling dekat ke sasaran (unit/markas/kota pemain) */
+    const goals=[...s.units.filter(v=>v.side===1),
+      ...Object.values(s.props).filter(v=>v.owner!==2)];
+    if(!goals.length)break;
+    let bestTile={x:u.x,y:u.y},bestScore=1e9;
+    for(const t of reachable(s,u)){
+      const near=Math.min(...goals.map(g=>Math.abs(g.x-t.x)+Math.abs(g.y-t.y)));
+      const canHit=targetsFrom(s,u,t.x,t.y).length?0:6;
+      const onProp=(s.props[key(t.x,t.y)]&&s.props[key(t.x,t.y)].owner!==2&&UNITS[u.type].capture)?-8:0;
+      const score=near+canHit+onProp;
+      if(score<bestScore){bestScore=score;bestTile=t;}
+    }
+    moveUnit(s,u,bestTile.x,bestTile.y);
+    const p2=s.props[key(u.x,u.y)];
+    if(p2&&UNITS[u.type].capture&&p2.owner!==2){capture(s,u);continue;}
+    tg=targetsFrom(s,u,u.x,u.y);
+    if(tg.length)attack(s,u,tg.sort((a,b)=>a.hp-b.hp)[0]);else u.acted=true;
+  }
+  /* produksi AI di pabrik kosong */
+  const order=["heavy","plane","heli","tank","antiair","artillery","mech","recon","infantry"];
+  for(const p of Object.values(s.props).filter(p=>p.type==="factory"&&p.owner===2)){
+    if(unitAt(s,p.x,p.y))continue;
+    const infCount=s.units.filter(u=>u.side===2&&UNITS[u.type].capture).length;
+    const pick=(infCount<2&&s.funds[2]>=1000)?"infantry":order.find(t=>s.funds[2]>=UNITS[t].cost);
+    if(pick)buildUnit(s,2,pick,p.x,p.y);
+  }
+  checkWin(s);
+  if(!s.winner){s.turn=1;s.day++;s.funds[1]+=incomeOf(s,1);resetSide(s,1);}
+}
+const GameCore={DIFFICULTIES,TERRAIN,UNITS,MISSIONS,createGame,reachable,moveUnit,targetsFrom,
+  damageAmount,attack,capture,incomeOf,buildUnit,aiTakeTurn,checkWin,unitAt,addUnit,aiMult};
+if(typeof module!=="undefined"&&module.exports)module.exports=GameCore;
+</script>
+<script>
+/* ============ UI ============ */
+(function(){
+if(typeof document==="undefined")return;
+const $=id=>document.getElementById(id);
+const cv=$("cv"),ctx=cv.getContext("2d");
+let S=null,sel=null,reach=[],mode="idle",pendingDest=null,anim=null;
+const TILE=48;
+const COLORS={".":"#8fce62","R":"#d9c9a3","F":"#4e9a3d","M":"#9a8f7a","W":"#3d7bd9","C":"#e8dcc0","P":"#cfd6e4","H":"#f2c14e"};
+function unlocked(){try{return JSON.parse(localStorage.getItem("bf-progress")||'{"unlocked":0,"score":0}');}catch(e){return{unlocked:0,score:0};}}
+function saveProgress(p){try{localStorage.setItem("bf-progress",JSON.stringify(p));}catch(e){}}
+function saveGame(){try{if(S&&!S.winner)localStorage.setItem("bf-save",JSON.stringify(S));}catch(e){}}
+function fillMenus(){
+  const p=unlocked();
+  $("missionSel").innerHTML=MISSIONS.map((m,i)=>{
+    const locked=!m.skirmish&&i>p.unlocked;
+    return '<option value="'+i+'"'+(locked?" disabled":"")+">"+m.name+(locked?" 🔒":"")+"</option>";
+  }).join("");
+  $("diffSel").innerHTML=DIFFICULTIES.map((d,i)=>
+    '<option value="'+i+'">'+d.name+" — AI x"+String(d.mult).replace(".",",")+"</option>").join("");
+  const upd=()=>{const d=DIFFICULTIES[+$("diffSel").value];
+    $("diffInfo").textContent="Kekuatan AI "+d.name+": dana, pemasukan, unit awal & kerusakan x"+
+      String(d.mult).replace(".",",")+" dari dasar. Skor menang juga x"+String(d.mult).replace(".",",")+".";};
+  $("diffSel").onchange=upd;upd();
+  try{if(localStorage.getItem("bf-save"))$("continueBtn").classList.remove("hidden");}catch(e){}
+}
+function start(mission,diff){
+  S=createGame(mission,diff);sel=null;reach=[];mode="idle";
+  $("menu").classList.add("hidden");$("game").classList.remove("hidden");
+  const m=MISSIONS[mission];
+  setInfo(m.tutorial||"Ketuk unit biru untuk memilihnya. Rebut markas merah atau habiskan unit musuh!");
+  render();saveGame();
+}
+function setInfo(t){$("info").textContent=t;}
+function hud(){
+  if(!S)return;
+  $("hud").textContent="Hari "+S.day+" · Dana 💰"+S.funds[1]+" (+"+incomeOf(S,1)+"/giliran) · "+
+    DIFFICULTIES[S.difficulty].name+" x"+String(aiMult(S)).replace(".",",");
+  $("log").textContent=S.log.slice(-8).join("\n");
+  $("log").scrollTop=1e6;
+}
+function draw(){
+  if(!S)return;
+  cv.width=S.w*TILE;cv.height=S.h*TILE;
+  for(let y=0;y<S.h;y++)for(let x=0;x<S.w;x++){
+    const ch=S.map[y][x],px=x*TILE,py=y*TILE;
+    ctx.fillStyle=COLORS[ch]||"#8fce62";ctx.fillRect(px,py,TILE,TILE);
+    ctx.strokeStyle="rgba(0,0,0,.18)";ctx.strokeRect(px+.5,py+.5,TILE-1,TILE-1);
+    ctx.font="26px serif";ctx.textAlign="center";ctx.textBaseline="middle";
+    if(ch==="F")ctx.fillText("🌲",px+TILE/2,py+TILE/2);
+    if(ch==="M")ctx.fillText("⛰️",px+TILE/2,py+TILE/2);
+    if(ch==="W")ctx.fillText("🌊",px+TILE/2,py+TILE/2);
+    const p=S.props[x+","+y];
+    if(p){
+      ctx.fillText(p.type==="hq"?"🏰":p.type==="factory"?"🏭":"🏠",px+TILE/2,py+TILE/2-4);
+      ctx.fillStyle=p.owner===1?"#2456d6":p.owner===2?"#d63a2f":"#888";
+      ctx.fillRect(px+4,py+TILE-9,TILE-8,5);
+      if(p.progress>0){ctx.fillStyle="#fff";ctx.font="bold 11px sans-serif";
+        ctx.fillText(p.progress+"/20",px+TILE/2,py+9);}
+    }
+  }
+  if(mode==="move")for(const t of reach){
+    ctx.fillStyle="rgba(255,235,120,.55)";ctx.fillRect(t.x*TILE+2,t.y*TILE+2,TILE-4,TILE-4);
+  }
+  if(mode==="attack"&&sel)for(const u of targetsFrom(S,sel,sel.x,sel.y)){
+    ctx.strokeStyle="#ff2222";ctx.lineWidth=4;ctx.strokeRect(u.x*TILE+3,u.y*TILE+3,TILE-6,TILE-6);ctx.lineWidth=1;
+  }
+  for(const u of S.units){
+    let px=u.x*TILE,py=u.y*TILE;
+    if(anim&&anim.id===u.id){px=anim.px;py=anim.py;}
+    ctx.fillStyle=u.side===1?"#2456d6":"#d63a2f";
+    if(u.acted&&u.side===1)ctx.fillStyle="#7d8aa5";
+    ctx.beginPath();ctx.roundRect(px+5,py+7,TILE-10,TILE-16,8);ctx.fill();
+    ctx.strokeStyle=sel&&sel.id===u.id?"#ffe45e":"#fff";ctx.lineWidth=sel&&sel.id===u.id?4:2;ctx.stroke();ctx.lineWidth=1;
+    ctx.font="22px serif";ctx.fillText(UNITS[u.type].icon,px+TILE/2,py+TILE/2-3);
+    ctx.fillStyle="#fff";ctx.font="bold 13px sans-serif";
+    ctx.fillText(u.hp,px+TILE-11,py+TILE-9);
+  }
+}
+function render(){draw();hud();}
+function showActions(list){
+  $("actions").innerHTML="";
+  for(const[a,label,cls]of list){
+    const b=document.createElement("button");b.textContent=label;if(cls)b.className=cls;
+    b.onclick=()=>doAction(a);$("actions").appendChild(b);
+  }
+}
+function afterAction(){
+  sel=null;reach=[];mode="idle";showActions([]);render();saveGame();
+  if(S.winner)gameOver();
+}
+function gameOver(){
+  const p=unlocked();
+  if(S.winner===1){
+    if(!MISSIONS[S.mission].skirmish)p.unlocked=Math.max(p.unlocked,Math.min(S.mission+1,4));
+    p.score+=S.score;saveProgress(p);
+    try{localStorage.removeItem("bf-save");}catch(e){}
+  }
+  $("modalTitle").textContent=S.winner===1?"🏆 Menang!":"💀 Kalah";
+  $("modalText").textContent=(S.winner===1?
+    "Misi selesai dalam "+S.day+" hari. Skor +"+S.score+" (kesulitan "+DIFFICULTIES[S.difficulty].name+").":
+    "Pasukanmu tumbang di hari "+S.day+". Coba lagi dengan strategi lain!");
+  $("modal").classList.remove("hidden");
+}
+function unitInfo(u){
+  const t=terrainAt(S,u.x,u.y);
+  setInfo((u.side===1?"🔵 ":"🔴 ")+UNITS[u.type].name+" · HP "+u.hp+"/10 · gerak "+UNITS[u.type].move+
+    " · jarak "+UNITS[u.type].range.join("-")+" · di "+t.name+" (pertahanan ★"+t.def+")");
+}
+function selectUnit(u){
+  sel=u;unitInfo(u);
+  if(u.side!==1||u.acted){mode="idle";reach=[];showActions([]);render();return;}
+  mode="move";reach=reachable(S,u);
+  showActions([["wait","Tunggu","alt"]]);
+  render();
+}
+function animateMove(u,fx,fy,done){
+  const t0=performance.now();
+  const step=t=>{
+    const k=Math.min(1,(t-t0)/260);
+    anim={id:u.id,px:(fx+(u.x-fx)*k)*TILE,py:(fy+(u.y-fy)*k)*TILE};draw();
+    if(k<1)requestAnimationFrame(step);else{anim=null;done();}
+  };
+  requestAnimationFrame(step);
+}
+function arriveActions(){
+  const p=S.props[sel.x+","+sel.y];
+  const acts=[];
+  if(targetsFrom(S,sel,sel.x,sel.y).length&&!(UNITS[sel.type].indirect&&sel.moved&&pendingDest))
+    acts.push(["attack","⚔️ Serang","danger"]);
+  if(p&&UNITS[sel.type].capture&&p.owner!==1)acts.push(["capture","🚩 Rebut"]);
+  acts.push(["wait","Tunggu","alt"]);
+  mode="idle";reach=[];showActions(acts);unitInfo(sel);render();
+}
+function doAction(a){
+  if(!sel)return;
+  if(a==="wait"){sel.acted=true;sel.moved=true;setInfo(UNITS[sel.type].name+" menunggu.");afterAction();}
+  else if(a==="capture"){capture(S,sel);afterAction();}
+  else if(a==="attack"){mode="attack";showActions([["cancel","Batal","alt"]]);
+    setInfo("Ketuk unit musuh berkotak merah untuk menyerang.");render();}
+  else if(a==="cancel"){arriveActions();}
+}
+cv.addEventListener("click",e=>{
+  if(!S||S.winner||anim)return;
+  const r=cv.getBoundingClientRect();
+  const x=Math.floor((e.clientX-r.left)/r.width*S.w),y=Math.floor((e.clientY-r.top)/r.height*S.h);
+  if(x<0||y<0||x>=S.w||y>=S.h)return;
+  const clicked=unitAt(S,x,y);
+  if(mode==="attack"&&sel&&clicked&&clicked.side===2){
+    attack(S,sel,clicked);afterAction();return;
+  }
+  if(mode==="move"&&sel&&reach.some(t=>t.x===x&&t.y===y)&&!(clicked&&clicked.id!==sel.id)){
+    const fx=sel.x,fy=sel.y;pendingDest={x,y};
+    if(moveUnit(S,sel,x,y)){animateMove(sel,fx,fy,arriveActions);return;}
+  }
+  if(clicked){selectUnit(clicked);return;}
+  const p=S.props[x+","+y];
+  if(p&&p.type==="factory"&&p.owner===1&&!unitAt(S,x,y)){showBuild(p);return;}
+  if(p)setInfo(terrainAt(S,x,y).name+" — "+(p.owner===1?"milikmu":p.owner===2?"milik musuh":"netral")+
+    ", pemasukan "+INCOME_PER_PROP+"/giliran"+(p.type==="factory"?" (ketuk saat kosong untuk membangun unit)":"")+".");
+  else setInfo(terrainAt(S,x,y).name+" · pertahanan ★"+terrainAt(S,x,y).def);
+});
+function showBuild(p){
+  sel=null;mode="idle";reach=[];
+  setInfo("🏭 Pabrik — dana 💰"+S.funds[1]+". Pilih unit untuk dibangun:");
+  $("actions").innerHTML="";
+  for(const t in UNITS){
+    const b=document.createElement("button");
+    b.textContent=UNITS[t].icon+" "+UNITS[t].name+" 💰"+UNITS[t].cost;
+    b.disabled=S.funds[1]<UNITS[t].cost;
+    b.onclick=()=>{if(buildUnit(S,1,t,p.x,p.y)){showActions([]);render();saveGame();}};
+    $("actions").appendChild(b);
+  }
+  const c=document.createElement("button");c.textContent="Batal";c.className="alt";
+  c.onclick=()=>showActions([]);$("actions").appendChild(c);
+  render();
+}
+$("endBtn").onclick=()=>{
+  if(!S||S.winner)return;
+  sel=null;mode="idle";showActions([]);setInfo("Giliran musuh…");render();
+  setTimeout(()=>{aiTakeTurn(S);setInfo(S.winner?"": "Hari "+S.day+" — giliranmu. Dana +"+incomeOf(S,1)+".");
+    render();saveGame();if(S.winner)gameOver();},350);
+};
+$("menuBtn").onclick=()=>{saveGame();$("game").classList.add("hidden");$("menu").classList.remove("hidden");fillMenus();};
+$("startBtn").onclick=()=>start(+$("missionSel").value,+$("diffSel").value);
+$("continueBtn").onclick=()=>{
+  try{S=JSON.parse(localStorage.getItem("bf-save"));}catch(e){S=null;}
+  if(!S)return;
+  sel=null;mode="idle";$("menu").classList.add("hidden");$("game").classList.remove("hidden");
+  setInfo("Simpanan dimuat — hari "+S.day+".");render();
+};
+$("modalBtn").onclick=()=>{$("modal").classList.add("hidden");
+  $("game").classList.add("hidden");$("menu").classList.remove("hidden");fillMenus();};
+fillMenus();
+})();
+</script>
+</body>
+</html>
